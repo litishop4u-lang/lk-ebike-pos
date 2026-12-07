@@ -713,7 +713,7 @@ async function buildInventoryReport(db, startDate, endDate) {
     const snap = () => ({ qty, val: qty > 0 ? Math.max(0, val) : 0 });
     let opening = null;
     let closing = null;
-    let impQty = 0, impVal = 0, expQty = 0, expVal = 0, soldQty = 0, soldVal = 0, retQty = 0, retVal = 0;
+    let impQty = 0, impVal = 0, expQty = 0, expVal = 0, soldQty = 0, soldVal = 0, retQty = 0, retVal = 0, supVal = 0;
 
     for (const e of evs) {
       if (!opening && e.d >= cleanStart) opening = snap();
@@ -740,7 +740,7 @@ async function buildInventoryReport(db, startDate, endDate) {
         if (e.t === 0) { impQty += e.q; impVal += v; }
         else if (e.t === 1) { impQty += e.q; impVal += v; retQty += e.q; retVal += v; }
         else if (e.t === 2) { expQty += e.q; expVal += v; soldQty += e.q; soldVal += v; }
-        else { expQty += e.q; expVal += v; }
+        else { expQty += e.q; expVal += v; supVal += v; }
       }
     }
     if (!closing) closing = snap();
@@ -769,6 +769,8 @@ async function buildInventoryReport(db, startDate, endDate) {
       soldQty,
       returnedQty: retQty,
       cogsVal: soldVal - retVal,
+      custReturnVal: Math.round(retVal), // giá trị hàng khách trả lại (đã nằm trong cột Nhập)
+      supReturnVal: Math.round(supVal),  // giá trị hàng trả lại nhà cung cấp (đã nằm trong cột Xuất),
     };
   });
 }
