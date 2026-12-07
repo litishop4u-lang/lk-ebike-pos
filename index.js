@@ -710,23 +710,23 @@ async function buildInventoryReport(db, startDate, endDate) {
     let val = Math.max(0, qty) * fallbackCost;
     let avg = fallbackCost; // đơn giá bình quân hiện hành
 
-    const snap = () => ({ qty, val: qty > 0 ? Math.max(0, val) : 0 });
+    const snap = () => ({ qty, val });
     let opening = null;
     let closing = null;
     let impQty = 0, impVal = 0, expQty = 0, expVal = 0, soldQty = 0, soldVal = 0, retQty = 0, retVal = 0, supVal = 0;
 
-    for (const e of evs) {
+        for (const e of evs) {
       if (!opening && e.d >= cleanStart) opening = snap();
       if (e.d > cleanEnd) { closing = snap(); break; }
 
       let v;
       if (e.t === 0) {                       // nhập NCC: cộng đúng số tiền trên phiếu nhập
         v = e.total;
-        val = (qty > 0 ? Math.max(0, val) : 0) + v;
+        val += v;
         qty += e.q;
       } else if (e.t === 1) {                // khách trả hàng: nhập lại kho theo giá bình quân hiện hành
         v = e.q * avg;
-        val = (qty > 0 ? Math.max(0, val) : 0) + v;
+        val += v;
         qty += e.q;
       } else {                               // bán / trả NCC: xuất kho theo giá bình quân hiện hành
         v = e.q * avg;
@@ -734,13 +734,17 @@ async function buildInventoryReport(db, startDate, endDate) {
         qty -= e.q;
       }
       if (qty > 0) avg = Math.max(0, val) / qty;
-      else val = 0;
+
+      // Tồn về đúng 0 mà còn dư giá trị (do từng bán lố tồn) thì đưa phần dư vào giá vốn của kỳ này
+      let adj = 0;
+      if (qty === 0 && Math.abs(val) > 0.0001) { adj = val; val = 0; }
 
       if (e.d >= cleanStart) {
         if (e.t === 0) { impQty += e.q; impVal += v; }
         else if (e.t === 1) { impQty += e.q; impVal += v; retQty += e.q; retVal += v; }
         else if (e.t === 2) { expQty += e.q; expVal += v; soldQty += e.q; soldVal += v; }
         else { expQty += e.q; expVal += v; supVal += v; }
+        if (adj) { expVal += adj; soldVal += adj; }
       }
     }
     if (!closing) closing = snap();
