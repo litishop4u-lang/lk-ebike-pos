@@ -1497,6 +1497,7 @@ function AppMain({ user, onLogout }) {
           importQty: n0(it.importQty), importVal: n0(it.importVal),
           exportQty: n0(it.exportQty), exportVal: n0(it.exportVal),
           closingQty: n0(it.closingQty), closingVal: n0(it.closingVal),
+          custReturnVal: n0(it.custReturnVal), supReturnVal: n0(it.supReturnVal),
         })));
         const sm = res.summary || {};
         setReportSummary({
@@ -6010,7 +6011,8 @@ const goView = (view) => {
                     importQty: acc.importQty + it.importQty, importVal: acc.importVal + it.importVal,
                     exportQty: acc.exportQty + it.exportQty, exportVal: acc.exportVal + it.exportVal,
                     closingQty: acc.closingQty + it.closingQty, closingVal: acc.closingVal + it.closingVal,
-                  }), { openingQty: 0, openingVal: 0, importQty: 0, importVal: 0, exportQty: 0, exportVal: 0, closingQty: 0, closingVal: 0 });
+                    custReturnVal: acc.custReturnVal + it.custReturnVal, supReturnVal: acc.supReturnVal + it.supReturnVal,
+                  }), { openingQty: 0, openingVal: 0, importQty: 0, importVal: 0, exportQty: 0, exportVal: 0, closingQty: 0, closingVal: 0, custReturnVal: 0, supReturnVal: 0 });
                   const qty = (n) => n.toLocaleString('vi-VN');
                   const cell = { padding: '12px', fontWeight: 'bold', background: '#f1f5f9', borderTop: '2px solid #0f172a' };
                   return (
@@ -6025,6 +6027,18 @@ const goView = (view) => {
                         <td style={{ ...cell, textAlign: 'right', borderRight: '1px solid #e2e8f0', color: '#2563eb' }}>{vnd(t.exportVal)}</td>
                         <td style={{ ...cell, textAlign: 'center' }}>{qty(t.closingQty)}</td>
                         <td style={{ ...cell, textAlign: 'right', color: '#dc2626' }}>{vnd(t.closingVal)}</td>
+                      </tr>
+                      <tr>
+                        <td colSpan="10" style={{ padding: '8px 12px', textAlign: 'right', color: '#475569', fontSize: '13px' }}>Trong đó Nhập: hàng khách trả lại</td>
+                        <td style={{ padding: '8px 12px', textAlign: 'right', color: '#16a34a', fontSize: '13px' }}>{vnd(t.custReturnVal)}</td>
+                      </tr>
+                      <tr>
+                        <td colSpan="10" style={{ padding: '8px 12px', textAlign: 'right', color: '#475569', fontSize: '13px' }}>Trong đó Xuất: hàng trả lại nhà cung cấp</td>
+                        <td style={{ padding: '8px 12px', textAlign: 'right', color: '#2563eb', fontSize: '13px' }}>{vnd(t.supReturnVal)}</td>
+                      </tr>
+                      <tr>
+                        <td colSpan="10" style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 'bold', color: '#0f172a', fontSize: '13px' }}>Giá vốn hàng bán = Xuất − trả NCC − khách trả lại (khớp báo cáo Lãi / Lỗ)</td>
+                        <td style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 'bold', color: '#dc2626', fontSize: '13px' }}>{vnd(t.exportVal - t.supReturnVal - t.custReturnVal)}</td>
                       </tr>
                     </tfoot>
                   );
