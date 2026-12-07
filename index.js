@@ -675,24 +675,27 @@ async function buildInventoryReport(db, startDate, endDate) {
     FROM purchase_order_items poi
     JOIN purchase_orders po ON poi.purchase_order_id = po.id
   `).all();
-  const purchaseMap = groupByProduct((purchaseRes.results || []).map((i) => ({ ...i, date: dateOnly(i.created_at) })));
 
   const invoiceRes = await db.prepare(`
     SELECT ii.product_id, ii.quantity, inv.created_at
     FROM invoice_items ii
     JOIN invoices inv ON ii.invoice_id = inv.id
   `).all();
-  const invoiceMap = groupByProduct((invoiceRes.results || []).map((i) => ({ ...i, date: dateOnly(i.created_at) })));
 
-  const returnMap = groupByProduct(await loadReturnLines(db));          // khách trả hàng (đã cộng lại kho)
-  const supRetMap = groupByProduct(await loadPurchaseReturnLines(db));  // trả hàng NCC (đã trừ kho)
+  // Gom mọi phát sinh của từng sản phẩm. t: 0 = nhập NCC, 1 = khách trả hàng, 2 = bán, 3 = trả hàng NCC
+  const evMap = new Map();
+  const addEv = (pid, ev) => {
+    const k = String(pid);
+    if (!evMap.has(k)) evMap.set(k, []);
+    evMap.get(k).push(ev);
+  };
+  for (const i of purchaseRes.results || []) addEv(i.product_id, { d: dateOnly(i.created_at) || '0000-00-00', t: 0, q: n0(i.quantity), total: n0(i.total) });
+  for (const r of await loadReturnLines(db)) addEv(r.product_id, { d: r.date || '0000-00-00', t: 1, q: n0(r.quantity) });
+  for (const i of invoiceRes.results || []) addEv(i.product_id, { d: dateOnly(i.created_at) || '0000-00-00', t: 2, q: n0(i.quantity) });
+  for (const r of await loadPurchaseReturnLines(db)) addEv(r.product_id, { d: r.date || '0000-00-00', t: 3, q: n0(r.quantity) });
 
   return products.map((p) => {
-    const key = String(p.id);
-    const pPur = purchaseMap.get(key) || [];
-    const pInv = invoiceMap.get(key) || [];
-    const pRet = returnMap.get(key) || [];
-    const pSup = supRetMap.get(key) || [];
+    const evs = (evMap.get(String(p.id)) || []).sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : a.t - b.t));
 
     const currentStock = n0(p.stock);
     const fallbackCost = n0(p.import_price ?? p.cost_price);
@@ -700,90 +703,72 @@ async function buildInventoryReport(db, startDate, endDate) {
     const prodName = String(p.name || p.product_name || 'Không tên');
     const prodUnit = String(p.unit || 'Cái');
 
-    // Giá bình quân các lần nhập TRƯỚC kỳ -> dùng định giá tồn đầu kỳ
-    let priorQty = 0, priorVal = 0;
-    for (const i of pPur) {
-      if (i.date && i.date < cleanStart) { priorQty += n0(i.quantity); priorVal += n0(i.total); }
-    }
-    const openingUnitCost = priorQty > 0 && priorVal > 0 ? priorVal / priorQty : fallbackCost;
+    // Tồn ban đầu (trước mọi phát sinh) = tồn hiện tại trừ đi toàn bộ phát sinh; định giá theo giá nhập trên thẻ sản phẩm
+    let net = 0;
+    for (const e of evs) net += e.t === 0 || e.t === 1 ? e.q : -e.q;
+    let qty = currentStock - net;
+    let val = Math.max(0, qty) * fallbackCost;
+    let avg = fallbackCost; // đơn giá bình quân hiện hành
 
-    // Nhập từ NCC: trong kỳ và sau kỳ
-    let purQty = 0, purVal = 0, purAfterQty = 0;
-    for (const i of pPur) {
-      const q = n0(i.quantity);
-    if (!i.date || (i.date >= cleanStart && i.date <= cleanEnd)) {
-        purQty += q;
-        purVal += n0(i.total); // lấy đúng số trên phiếu nhập, kể cả bằng 0
-      } else if (i.date > cleanEnd) {
-        purAfterQty += q;
+    const snap = () => ({ qty, val: qty > 0 ? Math.max(0, val) : 0 });
+    let opening = null;
+    let closing = null;
+    let impQty = 0, impVal = 0, expQty = 0, expVal = 0, soldQty = 0, soldVal = 0, retQty = 0, retVal = 0;
+
+    for (const e of evs) {
+      if (!opening && e.d >= cleanStart) opening = snap();
+      if (e.d > cleanEnd) { closing = snap(); break; }
+
+      let v;
+      if (e.t === 0) {                       // nhập NCC: cộng đúng số tiền trên phiếu nhập
+        v = e.total;
+        val = (qty > 0 ? Math.max(0, val) : 0) + v;
+        qty += e.q;
+      } else if (e.t === 1) {                // khách trả hàng: nhập lại kho theo giá bình quân hiện hành
+        v = e.q * avg;
+        val = (qty > 0 ? Math.max(0, val) : 0) + v;
+        qty += e.q;
+      } else {                               // bán / trả NCC: xuất kho theo giá bình quân hiện hành
+        v = e.q * avg;
+        val -= v;
+        qty -= e.q;
+      }
+      if (qty > 0) avg = Math.max(0, val) / qty;
+      else val = 0;
+
+      if (e.d >= cleanStart) {
+        if (e.t === 0) { impQty += e.q; impVal += v; }
+        else if (e.t === 1) { impQty += e.q; impVal += v; retQty += e.q; retVal += v; }
+        else if (e.t === 2) { expQty += e.q; expVal += v; soldQty += e.q; soldVal += v; }
+        else { expQty += e.q; expVal += v; }
       }
     }
+    if (!closing) closing = snap();
+    if (!opening) opening = snap();
 
-    // Khách trả hàng: trong kỳ và sau kỳ
-    let retQty = 0, retAfterQty = 0;
-    for (const r of pRet) {
-      if (r.date >= cleanStart && r.date <= cleanEnd) retQty += n0(r.quantity);
-      else if (r.date > cleanEnd) retAfterQty += n0(r.quantity);
-    }
-
-    // Xuất bán: trong kỳ và sau kỳ
-    let expQty = 0, expAfterQty = 0;
-    for (const i of pInv) {
-      if (!i.date) continue;
-      if (i.date >= cleanStart && i.date <= cleanEnd) expQty += n0(i.quantity);
-      else if (i.date > cleanEnd) expAfterQty += n0(i.quantity);
-    }
-
-    // Trả hàng cho NCC: trong kỳ và sau kỳ
-    let supQty = 0, supVal = 0, supAfterQty = 0;
-    for (const r of pSup) {
-      if (r.date >= cleanStart && r.date <= cleanEnd) {
-        const q = n0(r.quantity);
-        supQty += q;
-        supVal += n0(r.total) || q * openingUnitCost;
-      } else if (r.date > cleanEnd) supAfterQty += n0(r.quantity);
-    }
-
-    // Số lượng
-    const closingQty = currentStock + expAfterQty - purAfterQty - retAfterQty + supAfterQty;
-    const importQty = purQty + retQty;
-    const exportQty = expQty + supQty;
-    const openingQty = closingQty - importQty + exportQty;
-
-    // Giá trị tồn đầu kỳ
-    const openingValRaw = Math.max(0, openingQty) * openingUnitCost;
-
-    // Đơn giá bình quân gia quyền cuối kỳ
-    const poolQty = Math.max(0, openingQty) + purQty - supQty;
-    const poolVal = openingValRaw + purVal - supVal;
-    let avgCost;
-    if (poolQty > 0) avgCost = Math.max(0, poolVal) / poolQty; // pool có hàng mà giá trị 0 thì giá vốn = 0
-    else if (purQty > 0 && purVal > 0) avgCost = purVal / purQty;
-    else avgCost = openingUnitCost;
-
-    // Giá trị (làm tròn từng khoản rồi suy ra tồn cuối để cộng trừ luôn khớp)
-    const openingVal = Math.round(openingValRaw);
-    const importVal = Math.round(purVal + retQty * avgCost);
-    const exportVal = Math.round(expQty * avgCost + supVal);
-    const closingVal = closingQty === 0 ? 0 : openingVal + importVal - exportVal;
+    const openingVal = Math.round(opening.val);
+    const importVal = Math.round(impVal);
+    const closingVal = Math.round(closing.val);
+    const exportVal = openingVal + importVal - closingVal; // suy ra để Tồn đầu + Nhập − Xuất = Tồn cuối luôn khớp
 
     return {
       id: p.id,
       code: prodCode,
       name: prodName,
       unit: prodUnit,
-      openingQty,
+      openingQty: opening.qty,
       openingVal,
-      importQty,
+      importQty: impQty,
       importVal,
-      exportQty,
+      exportQty: expQty,
       exportVal,
-      closingQty,
+      closingQty: closing.qty,
       closingVal,
       // Thông tin phụ cho báo cáo lãi lỗ
-      avgCost,
-      soldQty: expQty,
+      avgCost: soldQty > 0 ? soldVal / soldQty : avg,
+      soldQty,
       returnedQty: retQty,
+      cogsVal: soldVal - retVal,
     };
   });
 }
