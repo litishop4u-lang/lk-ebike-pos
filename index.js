@@ -2569,7 +2569,7 @@ export default {
         const invReport = await buildInventoryReport(db, startDate, endDate);
         let cogs = 0;
         for (const r of invReport) {
-          cogs += (r.soldQty - r.returnedQty) * r.avgCost;
+          cogs += r.cogsVal; // giá vốn hàng bán đã trừ giá vốn hàng bị khách trả lại (đúng giá trị trên kho)
         }
         cogs = Math.round(Math.max(0, cogs));
         const grossProfit = netRevenue - cogs;
@@ -2683,7 +2683,7 @@ if (pathname === '/api/reports/dashboard' && method === 'GET') {
   const returnDeductions = Number(retRes?.refunded) || 0;
   const invReport = await buildInventoryReport(db, startDate, endDate);
   let cogs = 0;
-  for (const r of invReport) cogs += (r.soldQty - r.returnedQty) * r.avgCost;
+  for (const r of invReport) cogs += r.cogsVal;;
   const profit = Math.round(revenue - returnDeductions - Math.max(0, cogs));
 
     // Đơn hàng gần nhất (đã trừ tiền thu nợ nhập trong Thu chi)
